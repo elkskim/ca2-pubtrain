@@ -1,0 +1,497 @@
+% latex
+\documentclass[12pt,a4paper]{article}
+
+% ------- Packages -------
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}              % Better font
+\usepackage{setspace}             % Line spacing
+\usepackage{geometry}             % Page layout
+\usepackage{hyperref}             % Clickable links
+\usepackage{graphicx}             % Images
+\usepackage{amsmath, amssymb}     % Math
+\usepackage{enumitem}             % Better lists
+\usepackage{fancyhdr}             % Header/footer
+\usepackage{tikz}                 % Diagrams
+\usetikzlibrary{positioning, shapes.multipart, er, arrows.meta, shapes.geometric}
+\usepackage{inconsolata}          % Modern code font (similar to IDE fonts)
+\usepackage{listings}             % Code snippets
+\lstset{
+    basicstyle=\ttfamily\footnotesize,
+    breaklines=true,
+    frame=single,
+    xleftmargin=1em,
+    framexleftmargin=1em,
+    numbers=left,
+    numberstyle=\tiny,
+    numbersep=5pt,
+    columns=flexible
+}
+
+% ------- Page Setup -------
+\geometry{margin=1in}
+\setstretch{1.15}
+
+% ------- Header/Footer -------
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{Mikkel Bak Markers}
+\rhead{CA2 - DfD}
+\cfoot{\thepage}
+
+% ------- Title -------
+\title{
+    \vspace{-1cm}
+    \textbf{Mobility \& Ticketing Platform} \\
+    \large Databases for Developers - 5/12/25
+}
+\author{Mikkel Bak Markers}
+\date{}
+
+% ==========================
+\begin{document}
+    \maketitle
+    \thispagestyle{fancy}
+
+% ==========================
+    \section*{Introduction}
+    In this brief synopsis, you will dive into the hypothetical ``Mobility and Ticketing Platform'' 
+    (henceforth referred to as ``MobiTick'') and discover how this platform would store, access, 
+    and manage its data. There will be discussions on what types of data stores go where, 
+    how best to optimize, and how best to scale. It'll be a hoot.
+
+    \tableofcontents
+    \newpage
+
+% ==========================
+    \section{Domain and Workloads}
+    \vspace{-0.3em}
+    \rule{\textwidth}{0.4pt}
+    \vspace{0.3em}
+    To start, let us examine the domain. We are given ``flows'' as an example of the surface-level system operation. 
+    In these, several actors and systems cross paths, and these domain entities are as follows:
+    \begin{description}[leftmargin=0em, itemsep=0.2em, labelwidth=8em, labelsep=0.5em]
+        \item[Users:] People who use the platform to find routes, read timetables, and buy tickets.
+        \item[Operators:] People who manage the public transport system, update timetables, and monitor operations.
+        \item[Routes:] A sequence of stops, with some unique identifier. Bus line 5A, metro red/blue/yellow line, etc.
+        \item[Stops:] Physical locations with coordinates, where vehicles pick up or drop off passengers.
+        \item[Vehicles:] A physical vehicle with its own unique identifier, GPS location, capacity, etc.
+        \item[Tickets:] A digital or physical token that allows a user to board a vehicle, tied to payments.
+        \item[Timetables:] Scheduled departure and arrival times for routes and vehicles.
+        \item[Real-time Data:] Live updates on vehicle locations, delays, and service disruptions.
+        \item[Trips:] Historical records of journeys taken by users, including route, vehicle, time, and ticket used.
+        \item[Payments:] Records of transactions made by users for purchasing tickets.
+        \item[City Officials:] Government or municipal employees who oversee public transport policies and regulations.
+        \item[Reports/Analytics:] Aggregated data for operators and city officials to analyze usage patterns, revenue, and performance metrics.
+    \end{description}
+    
+    The entities described are the foundational elements of the platform. Their interactions define the core functionalities of MobiTick.
+    The following flows shine a light on the workloads and data access patterns that will inform our design decisions.
+    
+    \subsection*{Flow 1: Route Search \& Real-Time Departures}
+    \vspace{-0.3em}
+    \rule{\textwidth}{0.4pt}
+    \vspace{0.3em}
+    
+    A user searches for the fastest route and sees departure times and current delays.
+    
+    \begin{description}[leftmargin=0em, itemsep=0.2em, labelwidth=8em, labelsep=0.5em]
+        \item[Data Read:] Route data, timetables, real-time vehicle locations, delay information, stop coordinates
+        \item[Data Written:] None (optionally: search query logs for analytics, stored asynchronously)
+        \item[Consistency:] Eventual consistency acceptable: 30-second staleness tolerable for real-time data
+        \item[Performance:] Sub-second latency critical; heavy read traffic during rush hours (7-9 AM, 5-6 PM); caching essential
+    \end{description}
+    
+    The acceptance of eventual consistency here is a deliberate trade-off: 
+    synchronous reads from hundreds of GPS-equipped vehicles would create incredible latency and a potential bottleneck. 
+    Users tolerate slight staleness: ``arrives in 4 minutes'' versus ``arrives in 4 minutes 20 seconds'' makes no practical difference 
+    to their decision-making. We prioritize availability and sub-second response time over perfect real-time accuracy. 
+    Using some sort of cache to store recent vehicle locations and delay estimates, 
+    updated every 15-30 seconds, allows us to serve the majority of requests quickly while keeping the data reasonably fresh.
+    
+    \subsection*{Flow 2: Ticket Purchase \& Validation}
+    \vspace{-0.3em}
+    \rule{\textwidth}{0.4pt}
+    \vspace{0.3em}
+    
+    A user buys a ticket, then boards a bus for ticket validation.
+    
+    \begin{description}[leftmargin=0em, itemsep=0.2em, labelwidth=8em, labelsep=0.5em]
+        \item[Data Read:] User account, ticket products/prices, payment methods, existin¤g tickets
+        \item[Data Written:] Payment transaction record, ticket record, validation event (timestamp, vehicle, location)
+        \item[Consistency:] Strong consistency mandatory: payment and ticket creation must succeed or fail together
+        \item[Performance:] Moderate write traffic; validation must work offline (ticket cached on device); 1-2 second purchase latency acceptable
+    \end{description}
+    
+    We need strong consistency here to ensure that ticket purchases are atomic: either payment and ticket creation both 
+    go through, or both of them fail. If this is not handled properly, users may end up paying for a big bag of nothing.
+    The offline validation requirement suggests that tickets should be cached locally on the user's device after purchase,
+    allowing for quick validation even when the vehicle is out of network range. This could be done with some sort of
+    secure token or QR code that the validator can read without needing to check back with the server in real-time.
+    
+    \subsection*{Flow 3: Operator Updates Timetable}
+    \vspace{-0.3em}
+    \rule{\textwidth}{0.4pt}
+    \vspace{0.3em}
+    
+    An operator updates a line's timetable.
+    
+    \begin{description}[leftmargin=0em, itemsep=0.2em, labelwidth=8em, labelsep=0.5em]
+        \item[Data Read:] Current timetables, route definitions, operator permissions
+        \item[Data Written:] New schedule records (effective date, frequency, stop times), audit log
+        \item[Consistency:] Strong consistency for write; eventual consistency acceptable
+        \item[Performance:] Low frequency, low traffic; auditability more important than speed
+    \end{description}
+    
+    \subsection*{Flow 4: Revenue \& Usage Reporting}
+    \vspace{-0.3em}
+    \rule{\textwidth}{0.4pt}
+    \vspace{0.3em}
+    
+    A city official checks last month's total trips and revenue report.
+    
+    \begin{description}[leftmargin=0em, itemsep=0.2em, labelwidth=8em, labelsep=0.5em]
+        \item[Data Read:] Historical trips (millions of records), payment records, ticket types, routes, operators, time aggregations
+        \item[Data Written:] None (read-only analytical query)
+        \item[Consistency:] Stale data acceptable: yesterday's snapshot sufficient
+        \item[Performance:] Complex aggregations over large datasets; may take seconds/minutes; must not impact operational traffic
+    \end{description}
+    
+    This is where we prioritize analytical capabilities over real-time performance.
+    The data can be slightly stale, as city officials are typically looking at trends over days/weeks/months.
+    Complex aggregations over millions of records are expected, and these queries can take longer to execute.
+    To avoid impacting operational traffic, we can use a separate analytical database to handle these queries.
+% ==========================
+    \section{Database selection and division of responsibilities}
+    With these flows clearly laid out, we can now make informed decisions about the types of databases to use for each workload.
+    Looking at the requirements, we can probably narrow it down to three main datastores:
+    \begin{itemize}[leftmargin=0em, itemsep=0.2em, labelwidth=0em, labelsep=0.5em]
+        \item \textbf{Relational Database (PostgreSQL perhaps)}: For data requiring strong consistency, such as user accounts, ticket purchases, and timetable updates.
+        \item \textbf{NoSQL Database (example document database like MongoDB)}: For real-time data like vehicle locations and delays,
+        where eventual consistency is acceptable and low latency reads are critical.
+        \item \textbf{Data Warehouse/Analytical Database}: For historical data and reporting queries, specifically for the officials who would need to analyze the data.
+    \end{itemize}
+    
+    This should allow us to keep important information and payment processes/tickets safe and consistent, while the 
+    real-time data can be fired off quickly to users without cramping the system. 
+    Separating the analytical data ensures that the heavier queries do not impact the rest of the platform.
+    On top of these, we can implement caches to speed up frequent reads of ``safe'' data, like route searches and departures.
+% ==========================
+    \section{Schema and Model}
+    
+    \subsection*{Relational Database Schema}
+    
+    The relational database (SQL) serves as the system of record for all transactional and authoritative data. 
+    Figure 1 shows the core model, including basic schema and relations. The relations are defined as being one to many (1-M),
+    many to one (M-1), or many to many (M-M) as appropriate.
+    
+    \begin{figure}[h]
+    \centering
+    \begin{tikzpicture}[
+        node distance=1.8cm and 2.2cm,
+        entity/.style={rectangle split, rectangle split parts=2, draw=black, thick, align=center, font=\footnotesize, text width=2.2cm},
+        weak/.style={rectangle split, rectangle split parts=2, draw=black, thick, double, align=center, font=\footnotesize, text width=2.2cm},
+        >=stealth,
+        scale=0.85,
+        transform shape
+    ]
+    
+    % Top row: User, Payment, Ticket, Product
+    \node[entity] (user) {
+        \textbf{User}
+        \nodepart{second}
+        \underline{user\_id}\\email\\password
+    };
+    \node[entity, right=of user] (payment) {
+        \textbf{Payment}
+        \nodepart{second}
+        \underline{payment\_id}\\amount\\status\\timestamp
+    };
+    \node[entity, right=of payment] (ticket) {
+        \textbf{Ticket}
+        \nodepart{second}
+        \underline{ticket\_id}\\qr\_token\\valid\_until\\status
+    };
+    \node[entity, right=of ticket] (product) {
+        \textbf{Product}
+        \nodepart{second}
+        \underline{product\_id}\\name\\price\\validity
+    };
+    
+    % Middle row: Trip, Validation, Vehicle
+    \node[entity, below=of user] (trip) {
+        \textbf{Trip}
+        \nodepart{second}
+        \underline{trip\_id}\\started\_at\\ended\_at
+    };
+    \node[entity, below=of ticket] (validation) {
+        \textbf{Validation}
+        \nodepart{second}
+        \underline{validation\_id}\\timestamp\\location
+    };
+    \node[entity, right=of validation] (vehicle) {
+        \textbf{Vehicle}
+        \nodepart{second}
+        \underline{vehicle\_id}\\license\\capacity
+    };
+    
+    % Bottom row: Operator, Route, RouteStop, Stop
+    \node[entity, below=of trip] (operator) {
+        \textbf{Operator}
+        \nodepart{second}
+        \underline{operator\_id}\\name\\contact
+    };
+    \node[entity, below=of validation] (route) {
+        \textbf{Route}
+        \nodepart{second}
+        \underline{route\_id}\\name\\type
+    };
+    \node[weak, below=of vehicle] (routestop) {
+        \textbf{RouteStop}
+        \nodepart{second}
+        \underline{route\_id}\\stop\_id\\sequence
+    };
+    \node[entity, right=of routestop] (stop) {
+        \textbf{Stop}
+        \nodepart{second}
+        \underline{stop\_id}\\name\\lat/lon
+    };
+    
+    % Relationships with cardinality
+    \draw[thick] (user) -- node[above, font=\small] {1} (payment) node[above, midway, sloped, font=\tiny] {} -- node[above, font=\small] {1} (ticket);
+    \draw[thick] (ticket) -- node[above, font=\small] {M} (product) node[pos=0.9, above, font=\small] {1};
+    \draw[thick] (user) -- node[left, font=\small] {1} (trip) node[pos=0.1, left, font=\small] {M};
+    \draw[thick] (ticket) -- node[left, font=\small] {1} (validation) node[pos=0.1, left, font=\small] {M};
+    \draw[thick] (trip) -- (validation);
+    \draw[thick] (validation) -- node[above, font=\small] {M} (vehicle) node[pos=0.9, above, font=\small] {1};
+    \draw[thick] (vehicle) -- node[right, font=\small] {1} (routestop) node[pos=0.1, right, font=\small] {M};
+    \draw[thick] (route) -- node[above, font=\small] {1} (routestop) node[pos=0.9, above, font=\small] {M};
+    \draw[thick] (routestop) -- node[above, font=\small] {M} (stop) node[pos=0.9, above, font=\small] {M};
+    \draw[thick] (operator) -- node[above, font=\small] {1} (route) node[pos=0.9, above, font=\small] {M};
+    \draw[thick] (operator) -- node[left, font=\small] {1} (vehicle) node[pos=0.9, left, font=\small] {M};
+    \draw[thick] (trip) -- (route);
+    \draw[thick] (trip) -- (stop);
+    
+    \end{tikzpicture}
+    \caption{Core relational entity-relationship diagram for MobiTick}
+    \end{figure}
+    
+    \textbf{Key relationships:}
+    \begin{itemize}[leftmargin=0em, itemsep=0.2em]
+        \item A \textbf{User} makes many \textbf{Payments} (1-M); each Payment creates one \textbf{Ticket} (1-1).
+        \item A \textbf{Ticket} references one \textbf{Product} (M-1) defining price and validity.
+        \item A \textbf{Ticket} can be validated many times (\textbf{Validation}, 1-M), recording time, location, and \textbf{Vehicle}.
+        \item An \textbf{Operator} owns many \textbf{Routes} and \textbf{Vehicles} (1-M each).
+        \item A \textbf{Route} connects to many \textbf{Stops} via the entity \textbf{RouteStop} (M-M), which maintains stop sequence and timing.
+        \item \textbf{Trip} is an associative entity recording historical journeys, linking User, Ticket, Route, Vehicle, and Stops with temporal attributes.
+        \item \textbf{RouteStop} is a weak entity dependent on Route and Stop, storing the ordered sequence of stops along a route.
+    \end{itemize}
+    
+    \subsection*{NoSQL Document Schema (MongoDB)}
+    
+    The NoSQL database holds real-time and denormalized data optimized for fast reads.
+    
+    \textbf{Vehicle Position Document:}
+    \begin{lstlisting}[basicstyle=\ttfamily\scriptsize]
+{
+  "_id": "vehicle:12345:20251204T083000Z",
+  "vehicle_id": 12345,
+  "route_id": 42,
+  "latitude": 55.676098,
+  "longitude": 12.568337,
+  "speed_kmh": 37,
+  "delay_seconds": 120,
+  "timestamp": "2025-12-04T08:30:00Z",
+  "next_stop_id": 88
+}
+    \end{lstlisting}
+    
+    Streamed from vehicle GPS every 15-30 seconds. Queried by route or proximity for real-time departures. 
+    Geospatial index on \texttt{(latitude, longitude)} enables fast proximity queries.
+    
+    \textbf{Route Search Cache Document:}
+    \begin{lstlisting}[basicstyle=\ttfamily\scriptsize]
+{
+  "_id": "search:stopA:stopB:0830",
+  "origin_stop_id": 10,
+  "destination_stop_id": 50,
+  "departure_window": "08:30-09:00",
+  "options": [
+    {
+      "duration_mins": 22,
+      "transfers": 1,
+      "legs": [
+        {"route": "5A", "from": "Central", "to": "Metro Hub", 
+         "depart": "08:10", "arrive": "08:25"},
+        {"route": "Red Line", "from": "Metro Hub", "to": "Airport", 
+         "depart": "08:30", "arrive": "08:45"}
+      ]
+    }
+  ]
+}
+    \end{lstlisting}
+    
+    Pre-computed asynchronously from timetables. Queried by user-facing search. TTL 2 minutes. 
+    Compound index on \texttt{(origin\_stop\_id, destination\_stop\_id, departure\_window)}.
+    
+% ==========================
+    \section{Data management patterns and consistency}
+    The diversity in our workloads promotes a diverse approach, wherein we divide responsibilities among appropriate datastores.
+    As mentioned earlier, we could utilize relational, noSQL, and analytical databases for different aspects, but let us consider
+    further optimizations.
+    \subsection*{Caching Layer}
+    Implementing caching for frequently accessed data like route searches could vastly improve read performance and efficiency.
+    A distributed cache (e.g., Redis) could store recent search results and real-time vehicle locations, and would live
+    in front of the NoSQL database. The same could be done for sessions, where we would store the session tokens in front of the SQL database,
+    to avoid hitting it for every authenticated request.
+    \subsection*{CQRS Pattern}
+    Considering that our reads on the presence of a ticket, a route's information, or a vehicle's location are far more frequent than writes,
+    implementing CQRS could be beneficial. Looking at a user searching for routes and departures as an example, we can easily see where this comes
+    in handy. Our routes, stops, timetables, and the like would be written to our relational/SQL database, but
+    read from our denormalized NoSQL database (or cache), where a little bit of redundancy is acceptable for the sake of speed. 
+    It would require some additional complexity in detecting changes to certain entities, and if our read models are optimised in certain ways
+    (like pre-joined data, making a route display first/last station/depature-time) they would need to be computed/updated asynchronously accordingly.
+    The performance gains and user experience, however, would likely be worth the effort.
+    \subsection*{Transactions and concurrency}
+    For this part, the assignment states to describe ``[\ldots] the transaction boundary: which changes must succeed or fail together [\ldots]''.
+    This has been briefly touched upon, but let us cement it further.
+    To my eyes, the most critical flow must be purchase and creation of tickets. Atomicity is the key here, as we will not let
+    users pay for tickets they do not receive or vice versa. A payment must be validated, a record must be created, the payment provider/gateway
+    must confirm this, the ticket created, and returned to the user all in one go. Any failure along the way must trash the whole process.
+    This is one of the reasons we must use a relational database for this flow, as ACID properties are essential.
+    
+    In this case, the client could generate a unique ID for each purchase attempt, which could be checked against the cache for an ongoing request.
+    If it already exists, the cached result would show whether it is in progress or completed, and prevents duplicate purchases. 
+    In the same vein, we should also use the ``READ COMMITTED''
+    isolation level to avoid dirty reads, while still allowing for good performance.
+    
+    To prevent overselling a vehicle's capacity, we use row-level locks with \texttt{FOR UPDATE}. 
+    The transaction first locks the timetable row (\texttt{SELECT ... FOR UPDATE}), checks \texttt{available\_capacity > 0}, 
+    then decrements it atomically. Concurrent transactions wait for the lock to release; if capacity reaches zero, 
+    subsequent attempts fail gracefully with ``Sold Out.'' This serializes capacity checks, preventing race conditions 
+    where two users simultaneously see available seats and both succeed, exceeding capacity.
+    
+    Appendix~\ref{fig:idempotency-code} shows an implementation of idempotency in pseudocode. Making this idempotent 
+    (meaning multiple tries don't change result after initial commitment) ensures that even if the client retries 
+    due to network issues, duplicate charges or tickets are avoided.
+% ==========================
+    \section{Scaling, Distribution, and Optimisation}
+    When speaking of scaling, we should first consider where we expect the heaviest loads. From the flows we have examined,
+    it seems that reads on route searches and real-time departures will dominate, especially during rush hours.
+    To handle this, we could implement replicas for the NoSQL database and the cache in front of it. Horizontal scaling here
+    would allow us to more evenly distribute read traffic and ensure lower latency.
+    Partitioning could also be considered for the same case, as most would likely search for routes within their city/region.
+    No matter where we implement scaling or partitioning, we must consider the CAP theorem, and more specifically, where 
+    we would be willing to focus on availability, partition tolerance, or consistency. 
+    The real-time tracking of vehicles and route searches would go for availability and partition tolerance over strict consistency,
+    as it doesn't really matter if a bus is shown to be a minute late in the app versus being exactly on time.
+    Ticket purchases and validations would require consistency and availability, as we want users to be able to buy tickets reliably, 
+    and not have duplicate payments or lost tickets.
+
+    \textbf{Query 1: Next departures from a stop.} Appendix~\ref{fig:departures-query} shows a query fetching upcoming departures 
+    for a specific stop. Indexes on \texttt{stop\_id} and a composite index on \texttt{(route\_id, departure\_time)} enable 
+    fast lookups and pre-sorted results, avoiding full table scans.
+    
+    \textbf{Query 2: Validations for a ticket.} Appendix~\ref{fig:validations-query} demonstrates retrieving all validation events 
+    for a given ticket. The composite index on \texttt{(ticket\_id, validated\_at DESC)} provides fast lookups with results 
+    already sorted, eliminating an additional sort operation.
+    
+    \textbf{Query 3: Trips per route per day.} Appendix~\ref{fig:trips-query} shows an analytical query aggregating trips by 
+    route and day. The composite index on \texttt{(route\_id, started\_at)} plus monthly partitioning enables partition pruning—the 
+    database only scans \texttt{trips\_2024\_11}, ignoring other months, transforming a multi-million-row scan into a targeted query.
+
+% ==========================
+\newpage
+\appendix
+
+\section{Code Listings and Query Examples}
+
+\begin{figure}[h]
+\centering
+\begin{lstlisting}[language=SQL]
+idempotency_key = client_request_id
+if redis.get(f"purchase:{idempotency_key}"):
+    return cached_result
+
+BEGIN TRANSACTION (PostgreSQL)
+  INSERT INTO payments (user_id, amount, status) VALUES (...)
+  -- external payment call here (or async with callback)
+  UPDATE payments SET status='completed' WHERE payment_id=...
+  INSERT INTO tickets (user_id, payment_id, qr_token, valid_until) VALUES (...)
+COMMIT
+
+redis.set(f"purchase:{idempotency_key}", ticket_data, ex=3600)
+return ticket_data
+\end{lstlisting}
+\caption{Pseudocode for idempotent ticket purchase with transaction management}
+\label{fig:idempotency-code}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\begin{lstlisting}[language=SQL]
+SELECT route_name, departure_time, delay_seconds
+FROM timetables t
+JOIN routes r ON t.route_id = r.route_id
+JOIN route_stops rs ON r.route_id = rs.route_id
+WHERE rs.stop_id = 42 AND t.departure_time > NOW()
+ORDER BY t.departure_time LIMIT 5;
+
+-- Indexes to optimize read queries
+CREATE INDEX idx_route_stops_stop ON route_stops(stop_id);
+CREATE INDEX idx_timetables_route_time 
+  ON timetables(route_id, departure_time);
+\end{lstlisting}
+\caption{Query for next departures from a stop with supporting indexes}
+\label{fig:departures-query}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\begin{lstlisting}[language=SQL]
+SELECT validated_at, vehicle_id, latitude, longitude
+FROM validations
+WHERE ticket_id = 'abc123'
+ORDER BY validated_at DESC;
+
+-- Index to optimize validation lookups
+CREATE INDEX idx_validations_ticket 
+  ON validations(ticket_id, validated_at DESC);
+\end{lstlisting}
+\caption{Query for all validations of a specific ticket}
+\label{fig:validations-query}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\begin{lstlisting}[language=SQL]
+SELECT DATE(started_at) as trip_date, route_id, COUNT(*) as trip_count
+FROM trips
+WHERE route_id = 5 
+  AND started_at >= '2024-11-01' 
+  AND started_at < '2024-12-01'
+GROUP BY DATE(started_at), route_id;
+
+-- Index and partitioning for analytical queries
+CREATE INDEX idx_trips_route_time ON trips(route_id, started_at);
+
+-- Monthly partitions
+CREATE TABLE trips_2024_11 PARTITION OF trips
+FOR VALUES FROM ('2024-11-01') TO ('2024-12-01');
+\end{lstlisting}
+\caption{Analytical query: trips per route per day with time-based partitioning}
+\label{fig:trips-query}
+\end{figure}
+
+
+% ==========================
+    \newpage
+    
+    \section{Author's Note}
+    This synopsis is cramped by character limits, and as such, I've glossed over a lot of stuff
+    and also refrained from writing a conclusion. It has been simplified in many places for brevity.
+    I also wrote it all entirely in LaTeX because I can't enjoy anything anymore if it does not somehow
+    represent a logic puzzle. Good luck, hope you enjoyed my formatting.
+    
+% ==========================
+\end{document}
